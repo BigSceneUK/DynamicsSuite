@@ -5,6 +5,8 @@ A unified, zero-admin desktop and local portal for **Microsoft Dynamics 365**, *
 - Official Website: [dynamicssuite.bigscene.uk](https://dynamicssuite.bigscene.uk/)
 - Latest Releases: [GitHub Releases](https://github.com/BigSceneUK/DynamicsSuite/releases)
 - Version History: [CHANGELOG.md](CHANGELOG.md)
+
+[!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://www.buymeacoffee.com/bigsceneuk)
 ---
 
 ## 🤖 About This Project & AI Development
