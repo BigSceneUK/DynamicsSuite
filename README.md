@@ -50,6 +50,7 @@ DynamicsSuite comes bundled with an enterprise toolset for Dynamics 365 and Powe
 | ⚡ | **Cloud Flow Analytics** | Health check, telemetry analysis, and run history inspector for Power Automate cloud flows. |
 | 🚚 | **Record Transporter** | Export, transport, and synchronize configuration and master data across development, test, and production Dataverse instances. |
 | 🌐 | **Power Pages Portal Inspector** | Deep inspection of portal entities, webpages, web files, templates, and content snippets. |
+| 🤖 | **MCP Server** | Runs a local Model Context Protocol (MCP) server connecting AI coding assistants (Antigravity, Claude Code, Cursor) to Dynamics 365 & Dataverse with in-memory session security ([details](mcp_server/README.md)). |
 | 🧩 | **Plugin Development Template** | Authoritative reference template and guide for building custom plugins for DynamicsSuite. |
 
 ---
