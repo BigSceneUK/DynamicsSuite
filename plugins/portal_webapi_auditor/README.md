@@ -89,4 +89,15 @@ While the current engine covers the primary surfaces of Power Pages Web API usag
   - **Bidirectional Whitelist Pairing:** Recognizes that if `_crimson_interviewee_value` is configured in `Webapi/<table>/fields`, the lookup relationship is satisfied and will not falsely flag `crimson_interviewee` as missing.
   - **Comprehensive Recommendations:** Recommendation tiers (`strict`, `forms`, `server`) guarantee both `_<lookup>_value` and the SchemaName are retained and suggested, preventing runtime 403 Forbidden errors when querying or writing lookups.
 
+---
+
+## 3. Independent AI Verification & Compare (v1.6.0)
+
+The **🤖 AI Verification & Compare** tab provides an independent second-opinion audit against raw portal code and templates (without exposing the plugin's regex findings to the AI), then compares both results side by side:
+
+* **Free Antigravity CLI (`agy`) Support:** Works out of the box with the **Free Antigravity CLI (`agy`)** — including automatic model discovery (`agy models`) and reasoning effort control (`low`, `medium`, `high`) — as well as Gemini CLI (`gemini`) and Claude Code (`claude`).
+* **1-Click Microsoft Power Pages Skill Installer:** Automatically checks and installs `powerpages-migrate-webapi-selectall` (and companion Power Pages skills) from `microsoft/power-platform-skills`.
+* **Side-by-Side Remediation & Diff Highlight:** Compare **Plugin Logic vs. AI** whitelists directly inside **🛠️ Remediation & Update Site Settings**, highlight `AI-Only` / `Logic-Only` / `Agreed` columns, and apply **Use AI** or **Merge Logic ∪ AI** with one click.
+* **Component Drilldown & Export:** View per-component AI findings in **🔍 Component Drilldown** and export the comparison table (CSV) or full AI verification report (Markdown).
+
 

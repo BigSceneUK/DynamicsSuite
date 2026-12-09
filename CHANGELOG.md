@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.0.6] - 2026-12-09
+
+### 🛡️ Power Pages Web API Auditor (`portal_webapi_auditor` v1.6.0)
+- **Independent AI Verification & Compare Tab (`ai_checker.py`)**:
+  - **Free Antigravity CLI (`agy`) Support**: Run an independent AI audit against raw portal code, Liquid templates, and FormXML using the **Free Antigravity CLI (`agy`)** — including automatic model discovery (`agy models`) and reasoning effort control (`low`, `medium`, `high`) — as well as Gemini CLI (`gemini`) and Claude Code (`claude`).
+  - **1-Click Microsoft Power Pages Skills Installer**: Checks and installs `powerpages-migrate-webapi-selectall` (and companion Power Pages skills) from `microsoft/power-platform-skills`.
+  - **Side-by-Side Remediation & Diff Highlight**: Compare **Plugin Logic vs. AI** whitelists directly inside **Remediation & Update Site Settings** with `AI-Only`, `Logic-Only`, and `Agreed` highlights, plus 1-click **Use AI** and **Merge Logic ∪ AI** actions.
+  - **Component Drilldown & Report Exports**: Surfaces per-component AI evidence in **Component Drilldown** and exports comparison tables (CSV) and full verification reports (Markdown).
+
+---
+
 ## [1.0.5] - 2026-11-07
 
 ### 🤖 Model Context Protocol (MCP) Server Integration (`mcp_server` v1.1.0)

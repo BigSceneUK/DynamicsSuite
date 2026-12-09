@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from core.context import AppContext
+from plugins.portal_webapi_auditor import ai_checker
 from plugins.portal_webapi_auditor.client import PortalWebApiAuditorClient
 
 
@@ -371,11 +372,12 @@ def render_page(ctx: AppContext, client: PortalWebApiAuditorClient) -> None:
     # ------------------------------------------------------------------
     # Main Tabs
     # ------------------------------------------------------------------
-    tab_dash, tab_remediate, tab_drilldown, tab_export = st.tabs([
+    tab_dash, tab_remediate, tab_drilldown, tab_export, tab_ai = st.tabs([
         "🚨 Deprecation & Compliance Dashboard",
         "🛠️ Remediation & Update Site Settings",
         "🔍 Component Drilldown",
         "📊 Raw Scan & Export",
+        "🤖 AI Verification & Compare",
     ])
 
     # ==================================================================
@@ -538,9 +540,7 @@ def render_page(ctx: AppContext, client: PortalWebApiAuditorClient) -> None:
 
             rec_item = next((r for r in reconciliation if r["table_name"] == selected_tbl), None)
             if rec_item:
-                c1, c2 = st.columns([3, 2])
-
-                with c1:
+                with st.container():
                     st.markdown(f"#### Configuration for `{selected_tbl}`")
                     st.markdown(f"**Status:** {rec_item['status']}")
                     st.caption(rec_item["status_desc"])
@@ -576,7 +576,8 @@ def render_page(ctx: AppContext, client: PortalWebApiAuditorClient) -> None:
 
                     st.caption("ℹ️ Whitelist applies to client-side Web API calls (`/_api/...`) for `$select`, `$filter`, and `$orderby`. Standard Forms and Lists rely on Table Permissions.")
 
-                with c2:
+                st.divider()
+                with st.container():
                     st.markdown("#### Apply Fix to Dataverse")
                     recommended_val = rec_item["recommended_fields"]
 
@@ -653,6 +654,33 @@ def render_page(ctx: AppContext, client: PortalWebApiAuditorClient) -> None:
                             st.session_state[input_key] = curr_raw
                             st.rerun()
 
+                    ai_result_state = st.session_state.get("pwa_ai_result") or {}
+                    ai_comp_map = ai_result_state.get("comparison") or {}
+                    ai_comp = ai_comp_map.get(selected_tbl.lower())
+
+                    if ai_comp:
+                        ai_cnt = len(ai_comp.get("ai_fields") or [])
+                        merged_cnt = len(ai_comp.get("merged_fields") or [])
+                        c_ai_b1, c_ai_b2, _ = st.columns([1, 1, 2])
+                        with c_ai_b1:
+                            if st.button(
+                                f"🤖 Use AI ({ai_cnt} cols)",
+                                key=f"btn_use_ai_{selected_tbl}",
+                                use_container_width=True,
+                                help="Populate Fields Whitelist to Save with the independent AI result.",
+                            ):
+                                st.session_state[input_key] = ai_comp.get("ai_fields_csv", "")
+                                st.rerun()
+                        with c_ai_b2:
+                            if st.button(
+                                f"🔀 Merge Logic ∪ AI ({merged_cnt} cols)",
+                                key=f"btn_merge_ai_{selected_tbl}",
+                                use_container_width=True,
+                                help="Combine both Plugin Logic and AI discovered fields.",
+                            ):
+                                st.session_state[input_key] = ai_comp.get("merged_fields_csv", "")
+                                st.rerun()
+
                     if input_key not in st.session_state:
                         st.session_state[input_key] = recommended_val
 
@@ -660,15 +688,64 @@ def render_page(ctx: AppContext, client: PortalWebApiAuditorClient) -> None:
                     current_f_list = [f.strip() for f in current_raw_val.split(",") if f.strip()]
                     field_count = len(current_f_list)
 
-                    new_val_input = st.text_area(
-                        f"Fields Whitelist to Save ({field_count} column{'s' if field_count != 1 else ''}, comma-separated):",
-                        help="Enter the exact comma-separated logical names of columns to expose via Web API.",
-                        key=input_key,
-                    ).strip()
+                    col_save_box, col_ai_box = st.columns(2)
+                    with col_save_box:
+                        new_val_input = st.text_area(
+                            f"Fields Whitelist to Save ({field_count} column{'s' if field_count != 1 else ''}, comma-separated):",
+                            help="Enter the exact comma-separated logical names of columns to expose via Web API.",
+                            key=input_key,
+                            height=140,
+                        ).strip()
+
+                    with col_ai_box:
+                        if ai_comp:
+                            ai_raw_csv = ai_comp.get("ai_fields_csv", "")
+                            ai_f_cnt = len(ai_comp.get("ai_fields") or [])
+                            st.text_area(
+                                f"🤖 AI Fields Whitelist to Save ({ai_f_cnt} column{'s' if ai_f_cnt != 1 else ''}, independent check):",
+                                value=ai_raw_csv,
+                                disabled=True,
+                                height=140,
+                                key=f"pwa_ai_ro_{selected_tbl}",
+                                help="Independent AI verification result (read-only reference). Use the buttons above to copy or merge into the left box.",
+                            )
+                        else:
+                            st.info(
+                                "🤖 **AI Fields Whitelist to Save**\n\n"
+                                "No independent AI check has been run for this table yet. "
+                                "Go to the **🤖 AI Verification & Compare** tab to run it."
+                            )
 
                     parsed_save_fields = [f.strip() for f in new_val_input.split(",") if f.strip()]
                     save_count = len(parsed_save_fields)
                     st.caption(f"📊 **Whitelist Count:** `{save_count}` column{'s' if save_count != 1 else ''} will be saved to `Webapi/{selected_tbl}/fields`.")
+
+                    if ai_comp:
+                        save_map_cmp = {f.lower(): f for f in parsed_save_fields}
+                        ai_map_cmp = {f.lower(): f for f in (ai_comp.get("ai_fields") or [])}
+                        only_in_ai = [ai_map_cmp[k] for k in sorted(set(ai_map_cmp) - set(save_map_cmp))]
+                        only_in_logic = [save_map_cmp[k] for k in sorted(set(save_map_cmp) - set(ai_map_cmp))]
+                        in_both = [save_map_cmp[k] for k in sorted(set(save_map_cmp) & set(ai_map_cmp))]
+
+                        with st.expander(
+                            f"🔍 Difference Highlight (Logic vs. AI) — ✅ {len(in_both)} Agreed · 🆕 {len(only_in_ai)} AI-Only · 📌 {len(only_in_logic)} Logic-Only",
+                            expanded=bool(only_in_ai or only_in_logic),
+                        ):
+                            d_col1, d_col2 = st.columns(2)
+                            with d_col1:
+                                if only_in_ai:
+                                    st.warning(f"🆕 **AI-Only ({len(only_in_ai)}):** `{', '.join(only_in_ai)}`")
+                                else:
+                                    st.success("🆕 **AI-Only (0):** No extra fields found by AI.")
+                            with d_col2:
+                                if only_in_logic:
+                                    st.info(f"📌 **Logic-Only ({len(only_in_logic)}):** `{', '.join(only_in_logic)}`")
+                                else:
+                                    st.success("📌 **Logic-Only (0):** No extra fields in Logic.")
+                            if in_both:
+                                st.caption(f"✅ **Agreed ({len(in_both)}):** `{', '.join(in_both)}`")
+                            if ai_comp.get("notes"):
+                                st.caption(f"🤖 **AI Notes:** {ai_comp['notes']}")
 
                     # Internal Dataverse Metadata Schema Verification
                     with st.expander(f"🔍 Internal Check: Verify `{save_count}` Field(s) Against Dataverse Schema", expanded=False):
@@ -870,6 +947,41 @@ def render_page(ctx: AppContext, client: PortalWebApiAuditorClient) -> None:
 
                 r_item = next((r for r in reconciliation if r["table_name"] == dd_table), None)
                 cat_role = r_item.get("catalog_role") if r_item else tbl_ctx.get("catalog_role")
+
+                # 🤖 Independent AI Component Findings (if AI verification has been run)
+                ai_dd_comp = ((st.session_state.get("pwa_ai_result") or {}).get("comparison") or {}).get(dd_table.lower())
+                if ai_dd_comp:
+                    ai_comp_findings = ai_dd_comp.get("component_findings") or []
+                    ai_unproj = ai_dd_comp.get("unprojected_calls") or []
+                    ai_only_dd = ai_dd_comp.get("ai_only_fields") or []
+                    with st.expander(
+                        f"🤖 AI Component Findings for `{dd_table}` "
+                        f"({len(ai_comp_findings)} component(s) · {len(ai_only_dd)} AI-Only field(s))",
+                        expanded=bool(ai_only_dd or ai_unproj),
+                    ):
+                        if ai_only_dd:
+                            st.warning(f"🆕 **Fields Found by AI Only:** `{', '.join(ai_only_dd)}`")
+                        if ai_dd_comp.get("notes"):
+                            st.caption(f"**AI Summary:** {ai_dd_comp['notes']}")
+                        if ai_comp_findings:
+                            st.markdown("**Per-Component Evidence (AI Independent Analysis):**")
+                            for cf in ai_comp_findings:
+                                cf_name = cf.get("component") or "Component"
+                                cf_type = cf.get("component_type") or ""
+                                cf_fields = ", ".join(cf.get("fields") or [])
+                                cf_notes = cf.get("notes") or ""
+                                st.markdown(
+                                    f"- **{cf_type + ': ' if cf_type else ''}{cf_name}** — "
+                                    f"Fields: `{cf_fields or 'none'}`"
+                                    + (f" — _{cf_notes}_" if cf_notes else "")
+                                )
+                        if ai_unproj:
+                            st.markdown("**AI-Detected Unprojected Calls (`$select` suggestions):**")
+                            for uc in ai_unproj:
+                                st.error(
+                                    f"🚨 **{uc.get('component', 'Component')}**: {uc.get('reason', 'Unprojected query')} "
+                                    f"→ Suggested `$select={uc.get('suggested_select', '')}`"
+                                )
 
                 # Dedicated Framework & Dynamic Catalog Finding Card
                 if cat_role:
@@ -1278,3 +1390,248 @@ def render_page(ctx: AppContext, client: PortalWebApiAuditorClient) -> None:
             with st.expander("⚠️ Diagnostic & API Notices", expanded=False):
                 for err in client.last_errors:
                     st.caption(err)
+
+    # ==================================================================
+    # TAB 5: AI VERIFICATION & COMPARE REPORT
+    # ==================================================================
+    with tab_ai:
+        st.subheader("Independent AI Verification & Logic Comparison")
+        st.caption(
+            "Runs an independent AI audit against raw portal code/templates (without showing the plugin's "
+            "regex results to the AI), then compares both results side by side."
+        )
+
+        # 1. AI CLI Backend & Model Selection (modeled after NASSecurityGuard)
+        backends = ai_checker.detect_ai_backends(
+            {
+                "antigravity": st.session_state.get("pwa_ai_path_antigravity", ""),
+                "gemini-cli": st.session_state.get("pwa_ai_path_gemini-cli", ""),
+                "claude-code": st.session_state.get("pwa_ai_path_claude-code", ""),
+            }
+        )
+        backend_labels = [
+            f"{'✅' if b['available'] else '❌'} {b['label']}" for b in backends
+        ]
+
+        c_bk, c_path = st.columns([2, 2])
+        with c_bk:
+            sel_b_idx = st.selectbox(
+                "AI CLI Backend",
+                options=list(range(len(backends))),
+                format_func=lambda i: backend_labels[i],
+                key="pwa_ai_backend_idx",
+            )
+            active_backend = backends[sel_b_idx]
+            active_bid = active_backend["id"]
+        with c_path:
+            custom_cli_path = st.text_input(
+                f"Custom `{active_backend['program']}` path (optional)",
+                value=st.session_state.get(f"pwa_ai_path_{active_bid}", ""),
+                placeholder=active_backend["program_path"] or f"Auto-detect {active_backend['program']}",
+                key=f"pwa_ai_path_{active_bid}",
+            )
+
+        # 2. Skill Readiness & 1-Click Installer
+        skill_status = ai_checker.check_skill_status(active_bid)
+        if skill_status["installed"]:
+            st.success(
+                f"✅ Skill `{ai_checker.SKILL_NAME}` is installed for **{active_backend['label']}** "
+                f"(`{skill_status['skill_root']}`)."
+            )
+        else:
+            st.warning(
+                f"⚠️ Skill `{ai_checker.SKILL_NAME}` is not yet installed for **{active_backend['label']}** "
+                f"(`{skill_status['skill_root']}`)."
+            )
+            c_inst1, c_inst2 = st.columns([1, 2])
+            with c_inst1:
+                if st.button("📦 Install Power Pages Skills (1-Click)", key=f"pwa_install_skill_{active_bid}", use_container_width=True):
+                    with st.spinner("Installing Microsoft Power Pages skills from GitHub..."):
+                        ok_inst, msg_inst = ai_checker.install_powerpages_skills(active_bid)
+                    if ok_inst:
+                        st.success(msg_inst)
+                        st.rerun()
+                    else:
+                        st.error(msg_inst)
+            with c_inst2:
+                with st.expander("📖 Manual Skill Installation Instructions"):
+                    st.markdown(
+                        f"1. Clone `https://github.com/microsoft/power-platform-skills`\n"
+                        f"2. Copy `plugins/power-pages/skills/migrate-webapi-selectall` into:\n"
+                        f"   `{skill_status['skill_root']}/powerpages-migrate-webapi-selectall/`"
+                    )
+
+        if not active_backend["available"]:
+            st.error(
+                f"`{active_backend['program']}` CLI was not found. Install it or provide its path above."
+            )
+        else:
+            # Model & Effort selection
+            col_m, col_e = st.columns([2, 1])
+            with col_m:
+                if active_bid == "antigravity":
+                    if st.session_state.get("pwa_agy_models_cache") is None or st.button("🔄 Refresh Models", key="pwa_agy_refresh_models"):
+                        with st.spinner("Fetching models via `agy models`..."):
+                            st.session_state["pwa_agy_models_cache"] = ai_checker.list_models(
+                                active_bid, custom_cli_path or active_backend["program_path"]
+                            )
+                    models_list = st.session_state.get("pwa_agy_models_cache") or []
+                    if models_list:
+                        model_labels = [f"{name} ({mid})" for mid, name in models_list]
+                        model_ids = [mid for mid, _ in models_list]
+                        selected_idx = st.selectbox(
+                            "Model",
+                            options=list(range(len(model_labels))),
+                            format_func=lambda i: model_labels[i],
+                            key="pwa_agy_model_idx",
+                        )
+                        selected_model = model_ids[selected_idx]
+                    else:
+                        selected_model = st.text_input("Model ID (leave blank for default)", value="", key="pwa_ai_model_manual")
+                else:
+                    selected_model = st.text_input(
+                        f"Model ID for {active_backend['program']} (optional)",
+                        value="",
+                        placeholder="Leave blank for CLI default",
+                        key=f"pwa_ai_model_{active_bid}",
+                    )
+            with col_e:
+                if active_backend["supports_effort"]:
+                    selected_effort = st.selectbox(
+                        "Reasoning Effort",
+                        options=["medium", "low", "high"],
+                        index=0,
+                        key="pwa_ai_effort",
+                    )
+                else:
+                    selected_effort = ""
+                    st.caption("Effort control not supported by this CLI.")
+
+            all_table_names = [r["table_name"] for r in reconciliation]
+            flagged_tables = [
+                r["table_name"]
+                for r in reconciliation
+                if r.get("has_wildcard") or r.get("missing_from_whitelist") or r.get("unprojected_calls_count", 0) > 0
+            ]
+
+            scope_choice = st.radio(
+                "Tables to Verify Independently",
+                options=["Flagged / Action-Required Tables", "Select Specific Tables", "All Audited Tables"],
+                horizontal=True,
+                key="pwa_ai_scope",
+            )
+            if scope_choice == "Flagged / Action-Required Tables":
+                target_tables = flagged_tables or all_table_names
+            elif scope_choice == "Select Specific Tables":
+                target_tables = st.multiselect(
+                    "Choose tables",
+                    options=all_table_names,
+                    default=flagged_tables[:3] if flagged_tables else all_table_names[:3],
+                    key="pwa_ai_selected_tables",
+                )
+            else:
+                target_tables = all_table_names
+
+            if not code_occurrences:
+                st.info("💡 Tip: Click **🔍 Deep Scan Code** in the header first so the AI receives actual JS/Liquid/FormXML snippets.")
+
+            run_btn = st.button(
+                "🤖 Run Independent AI Verification & Compare",
+                type="primary",
+                disabled=not target_tables,
+                key="pwa_ai_run_btn",
+            )
+            if run_btn:
+                with st.status(f"Running independent verification with {active_backend['label']}...", expanded=True) as status_box:
+                    progress_placeholder = st.empty()
+
+                    def _on_progress(msg: str) -> None:
+                        progress_placeholder.caption(msg)
+
+                    _on_progress("Loading Dataverse lookup schema metadata...")
+                    for _t in target_tables:
+                        try:
+                            client.get_table_attributes(_t)
+                        except Exception:
+                            pass
+
+                    result = ai_checker.run_ai_verification(
+                        backend_id=active_bid,
+                        reconciliation=reconciliation,
+                        code_occurrences=code_occurrences,
+                        selected_tables=target_tables,
+                        lookup_schema_map=getattr(client, "_lookup_schema_map", {}),
+                        model=selected_model,
+                        effort=selected_effort,
+                        custom_path=custom_cli_path or active_backend["program_path"],
+                        on_progress=_on_progress,
+                    )
+                    if result.get("ok"):
+                        st.session_state["pwa_ai_result"] = result
+                        status_box.update(label="✅ Independent AI verification & comparison complete", state="complete", expanded=False)
+                    else:
+                        status_box.update(label="❌ AI verification failed", state="error", expanded=True)
+                        st.error(result.get("error") or "Unknown error running AI CLI.")
+
+            ai_result = st.session_state.get("pwa_ai_result")
+            if ai_result and ai_result.get("ok"):
+                comp = ai_result.get("comparison") or {}
+                st.divider()
+                st.markdown("### 📊 Plugin Logic vs. Independent AI Comparison Report")
+                st.caption(
+                    f"Backend: **{ai_result.get('backend')}** · Model: `{ai_result.get('model', 'default')}` · "
+                    f"Tables checked: **{len(ai_result.get('tables_checked', []))}**"
+                )
+
+                if comp:
+                    total_agreed = sum(len(v["agreed_fields"]) for v in comp.values())
+                    total_ai_only = sum(len(v["ai_only_fields"]) for v in comp.values())
+                    total_logic_only = sum(len(v["logic_only_fields"]) for v in comp.values())
+
+                    mk1, mk2, mk3, mk4 = st.columns(4)
+                    mk1.metric("Tables Compared", len(comp))
+                    mk2.metric("✅ Agreed Fields", total_agreed)
+                    mk3.metric("🆕 AI-Only (Missed by Logic)", total_ai_only)
+                    mk4.metric("📌 Logic-Only", total_logic_only)
+
+                    cmp_rows = [
+                        {
+                            "Table": tbl,
+                            "Logic Fields": ", ".join(v["plugin_fields"]),
+                            "AI Fields": ", ".join(v["ai_fields"]),
+                            "✅ Agreed": len(v["agreed_fields"]),
+                            "🆕 AI-Only": ", ".join(v["ai_only_fields"]) or "—",
+                            "📌 Logic-Only": ", ".join(v["logic_only_fields"]) or "—",
+                            "AI Notes": v["notes"],
+                        }
+                        for tbl, v in comp.items()
+                    ]
+                    df_cmp = pd.DataFrame(cmp_rows)
+                    st.dataframe(df_cmp, width="stretch", hide_index=True)
+
+                    c_dl1, c_dl2 = st.columns(2)
+                    with c_dl1:
+                        cmp_csv = io.StringIO()
+                        df_cmp.to_csv(cmp_csv, index=False)
+                        st.download_button(
+                            label="📥 Download Comparison Table (CSV)",
+                            data=cmp_csv.getvalue(),
+                            file_name="power_pages_webapi_ai_comparison.csv",
+                            mime="text/csv",
+                            key="pwa_ai_dl_csv",
+                        )
+                    with c_dl2:
+                        st.download_button(
+                            label="📥 Download Full AI Report (Markdown)",
+                            data=ai_result.get("report", ""),
+                            file_name="power_pages_webapi_ai_verification.md",
+                            mime="text/markdown",
+                            key="pwa_ai_dl_md",
+                        )
+
+                    st.info("👉 Switch to **🛠️ Remediation & Update Site Settings** to compare Logic vs. AI side by side and apply fixes table by table, or **🔍 Component Drilldown** for per-component AI evidence.")
+                else:
+                    st.warning("AI responded, but no structured JSON comparison block was detected. See the full AI report below.")
+
+                with st.expander("📝 Full AI Verification Output", expanded=not bool(comp)):
+                    st.markdown(ai_result.get("report", ""))
