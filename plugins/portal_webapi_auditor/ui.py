@@ -746,6 +746,11 @@ def render_page(ctx: AppContext, client: PortalWebApiAuditorClient) -> None:
                                 st.caption(f"✅ **Agreed ({len(in_both)}):** `{', '.join(in_both)}`")
                             if ai_comp.get("notes"):
                                 st.caption(f"🤖 **AI Notes:** {ai_comp['notes']}")
+                            if ai_comp.get("rejected_invalid_fields"):
+                                st.warning(
+                                    f"⚠️ Filtered `{len(ai_comp['rejected_invalid_fields'])}` non-existent column(s) from AI output: "
+                                    f"`{', '.join(ai_comp['rejected_invalid_fields'])}`"
+                                )
 
                     # Internal Dataverse Metadata Schema Verification
                     with st.expander(f"🔍 Internal Check: Verify `{save_count}` Field(s) Against Dataverse Schema", expanded=False):
@@ -1532,8 +1537,18 @@ def render_page(ctx: AppContext, client: PortalWebApiAuditorClient) -> None:
             else:
                 target_tables = all_table_names
 
-            if not code_occurrences:
-                st.info("💡 Tip: Click **🔍 Deep Scan Code** in the header first so the AI receives actual JS/Liquid/FormXML snippets.")
+            raw_cache = st.session_state.get("pwa_raw_portal_sources") or {}
+            cached_raw_sources = raw_cache.get(target_website_id or "__all__")
+            if cached_raw_sources is not None:
+                st.caption(f"📦 **Independent Raw Portal Sources Cached:** `{len(cached_raw_sources)}` component(s) ready (independent of Deep Scan Code).")
+            else:
+                st.caption("🌐 **Independent Mode:** Clicking Run will fetch raw portal components directly from Dataverse (no Deep Scan Code required).")
+
+            force_refresh_raw = st.checkbox(
+                "🔄 Re-fetch raw portal components from Dataverse before running",
+                value=False,
+                key="pwa_ai_refresh_raw",
+            )
 
             run_btn = st.button(
                 "🤖 Run Independent AI Verification & Compare",
@@ -1548,19 +1563,29 @@ def render_page(ctx: AppContext, client: PortalWebApiAuditorClient) -> None:
                     def _on_progress(msg: str) -> None:
                         progress_placeholder.caption(msg)
 
-                    _on_progress("Loading Dataverse lookup schema metadata...")
+                    cache_key = target_website_id or "__all__"
+                    raw_sources = None if force_refresh_raw else cached_raw_sources
+                    if raw_sources is None:
+                        _on_progress("Fetching raw, unfiltered portal components directly from Dataverse...")
+                        raw_sources = client.fetch_raw_portal_sources(website_id=target_website_id)
+                        raw_cache[cache_key] = raw_sources
+                        st.session_state["pwa_raw_portal_sources"] = raw_cache
+
+                    _on_progress(f"Loading Dataverse schema & lookup metadata ({len(raw_sources)} raw components ready)...")
+                    valid_attributes_map: dict[str, list[str]] = {}
                     for _t in target_tables:
                         try:
-                            client.get_table_attributes(_t)
+                            valid_attributes_map[_t.lower()] = client.get_table_attributes(_t)
                         except Exception:
                             pass
 
                     result = ai_checker.run_ai_verification(
                         backend_id=active_bid,
                         reconciliation=reconciliation,
-                        code_occurrences=code_occurrences,
+                        raw_sources=raw_sources,
                         selected_tables=target_tables,
                         lookup_schema_map=getattr(client, "_lookup_schema_map", {}),
+                        valid_attributes_map=valid_attributes_map,
                         model=selected_model,
                         effort=selected_effort,
                         custom_path=custom_cli_path or active_backend["program_path"],
@@ -1602,6 +1627,7 @@ def render_page(ctx: AppContext, client: PortalWebApiAuditorClient) -> None:
                             "✅ Agreed": len(v["agreed_fields"]),
                             "🆕 AI-Only": ", ".join(v["ai_only_fields"]) or "—",
                             "📌 Logic-Only": ", ".join(v["logic_only_fields"]) or "—",
+                            "⚠️ Filtered (Invalid)": ", ".join(v.get("rejected_invalid_fields") or []) or "—",
                             "AI Notes": v["notes"],
                         }
                         for tbl, v in comp.items()

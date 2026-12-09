@@ -1001,6 +1001,214 @@ class PortalWebApiAuditorClient:
     # Code Scanner & Field Usage Extractor
     # ------------------------------------------------------------------
 
+    def fetch_raw_portal_sources(
+        self,
+        website_id: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch raw portal code and metadata directly from Dataverse without regex filtering.
+
+        Used by the independent AI verification tab so AI analysis does not depend on
+        Deep Scan Code's regex/AST heuristics or table matching.
+        """
+        raw_sources: list[dict[str, Any]] = []
+        seen_ids: set[tuple[str, str]] = set()
+        target_schema = self.get_website_schema(website_id) if website_id else None
+
+        def _add_source(
+            source_id: str,
+            component_type: str,
+            component_name: str,
+            field_source: str,
+            source_table: str,
+            content: str,
+        ) -> None:
+            if not content or not isinstance(content, str) or not content.strip():
+                return
+            dedup_key = (source_id or component_name, field_source)
+            if dedup_key in seen_ids:
+                return
+            seen_ids.add(dedup_key)
+            raw_sources.append({
+                "source_id": source_id,
+                "component_type": component_type,
+                "component_name": component_name,
+                "field_source": field_source,
+                "source_table": source_table,
+                "content": content,
+            })
+
+        # 1. Enhanced Data Model (powerpagecomponents)
+        if not website_id or target_schema == "powerpage":
+            ppc_types = {
+                8: "Web Template",
+                2: "Web Page",
+                6: "Page Template",
+                7: "Content Snippet",
+                9: "Site Setting (Script/Tracking)",
+                15: "Basic Form",
+                16: "Form Metadata",
+                17: "Entity List",
+                19: "Multistep Form",
+                20: "Multistep Form Step",
+                21: "Step Metadata",
+            }
+            type_filter = " or ".join([f"powerpagecomponenttype eq {t}" for t in ppc_types])
+            ppc_filter = f"({type_filter})"
+            if website_id:
+                ppc_filter += f" and _powerpagesiteid_value eq {website_id}"
+
+            ppc_query = (
+                f"powerpagecomponents?$filter={quote(ppc_filter)}"
+                "&$select=powerpagecomponentid,name,powerpagecomponenttype,content,_powerpagesiteid_value"
+            )
+            for r in self._fetch_all_pages(ppc_query, max_pages=500):
+                cid = r.get("powerpagecomponentid") or ""
+                cname = r.get("name") or "Power Page Component"
+                ctype_code = r.get("powerpagecomponenttype")
+                comp_type = ppc_types.get(ctype_code, "Power Page Component")
+                content_raw = r.get("content") or ""
+                if not isinstance(content_raw, str) or not content_raw.strip():
+                    continue
+
+                if comp_type == "Site Setting (Script/Tracking)":
+                    s_name_low = cname.lower()
+                    c_text_low = content_raw.lower()
+                    if not (
+                        "tracking" in s_name_low
+                        or "header" in s_name_low
+                        or "footer" in s_name_low
+                        or "script" in s_name_low
+                        or "javascript" in s_name_low
+                        or "<script" in c_text_low
+                        or "/_api/" in c_text_low
+                        or "webapi" in c_text_low
+                        or "function" in c_text_low
+                    ):
+                        continue
+
+                _add_source(cid, comp_type, cname, "content", "powerpagecomponents", content_raw)
+
+        # 2. Standard & Legacy Portal Models (adx_* / mspp_*)
+        scan_targets = [
+            ("adx", "adx_webtemplates", "adx_webtemplateid", "adx_name", ["adx_source"], "_adx_websiteid_value", "Web Template"),
+            ("mspp", "mspp_webtemplates", "mspp_webtemplateid", "mspp_name", ["mspp_source"], "_mspp_websiteid_value", "Web Template"),
+            ("adx", "adx_webpages", "adx_webpageid", "adx_name", ["adx_customjavascript", "adx_copy", "adx_summary"], "_adx_websiteid_value", "Web Page"),
+            ("mspp", "mspp_webpages", "mspp_webpageid", "mspp_name", ["mspp_customjavascript", "mspp_copy", "mspp_summary"], "_mspp_websiteid_value", "Web Page"),
+            ("adx", "adx_entityforms", "adx_entityformid", "adx_name", ["adx_registerstartupscript", "adx_entityname", "adx_formname"], "_adx_websiteid_value", "Basic Form"),
+            ("mspp", "mspp_entityforms", "mspp_entityformid", "mspp_name", ["mspp_registerstartupscript", "mspp_entityname", "mspp_formname"], "_mspp_websiteid_value", "Basic Form"),
+            ("adx", "adx_webformsteps", "adx_webformstepid", "adx_name", ["adx_registerstartupscript", "adx_targetentitylogicalname", "adx_formname"], None, "Multistep Form Step"),
+            ("mspp", "mspp_webformsteps", "mspp_webformstepid", "mspp_name", ["mspp_registerstartupscript", "mspp_targetentitylogicalname", "mspp_formname"], None, "Multistep Form Step"),
+            ("adx", "adx_entitylists", "adx_entitylistid", "adx_name", ["adx_registerstartupscript", "adx_entityname", "adx_views"], "_adx_websiteid_value", "Entity List"),
+            ("mspp", "mspp_entitylists", "mspp_entitylistid", "mspp_name", ["mspp_registerstartupscript", "mspp_entityname", "mspp_views"], "_mspp_websiteid_value", "Entity List"),
+            ("adx", "adx_contentsnippets", "adx_contentsnippetid", "adx_name", ["adx_value"], "_adx_websiteid_value", "Content Snippet"),
+            ("mspp", "mspp_contentsnippets", "mspp_contentsnippetid", "mspp_name", ["mspp_value"], "_mspp_websiteid_value", "Content Snippet"),
+            ("adx", "adx_entityformmetadatas", "adx_entityformmetadataid", "adx_attributelogicalname", ["adx_description", "adx_label"], None, "Form Metadata"),
+            ("mspp", "mspp_entityformmetadatas", "mspp_entityformmetadataid", "mspp_attributelogicalname", ["mspp_description", "mspp_label"], None, "Form Metadata"),
+            ("adx", "adx_webformstepmetadatas", "adx_webformstepmetadataid", "adx_attributelogicalname", ["adx_description", "adx_label"], None, "Step Metadata"),
+            ("mspp", "mspp_webformstepmetadatas", "mspp_webformstepmetadataid", "mspp_attributelogicalname", ["mspp_description", "mspp_label"], None, "Step Metadata"),
+            ("adx", "adx_sitesettings", "adx_sitesettingid", "adx_name", ["adx_value"], "_adx_websiteid_value", "Site Setting (Script/Tracking)"),
+            ("mspp", "mspp_sitesettings", "mspp_sitesettingid", "mspp_name", ["mspp_value"], "_mspp_websiteid_value", "Site Setting (Script/Tracking)"),
+        ]
+
+        for schema, table, id_col, name_col, content_cols, site_col, comp_type in scan_targets:
+            if target_schema in ("adx", "mspp") and schema != target_schema:
+                continue
+
+            select_cols = [id_col, name_col] + content_cols
+            if site_col:
+                select_cols.append(site_col)
+            query = f"{table}?$select={','.join(select_cols)}"
+            if website_id and site_col:
+                query += f"&$filter={quote(f'({site_col} eq {website_id} or {site_col} eq null)')}"
+
+            rows = self._fetch_all_pages(query, max_pages=500)
+            if not rows and any("registerstartupscript" in c for c in content_cols):
+                fallback_cols = [c.replace("registerstartupscript", "customjavascript") for c in content_cols]
+                f_query = f"{table}?$select={','.join([id_col, name_col] + fallback_cols)}"
+                if site_col:
+                    f_query += f",{site_col}"
+                if website_id and site_col:
+                    f_query += f"&$filter={quote(f'({site_col} eq {website_id} or {site_col} eq null)')}"
+                fallback_rows = self._fetch_all_pages(f_query, max_pages=500)
+                if fallback_rows:
+                    rows = fallback_rows
+                    content_cols = fallback_cols
+
+            for row in rows:
+                rec_id = row.get(id_col) or ""
+                rec_name = row.get(name_col) or "Unnamed Record"
+                for col in content_cols:
+                    val = row.get(col)
+                    if not val or not isinstance(val, str):
+                        continue
+                    if table in ("adx_sitesettings", "mspp_sitesettings"):
+                        s_name_low = rec_name.lower()
+                        c_text_low = val.lower()
+                        if not (
+                            "tracking" in s_name_low
+                            or "header" in s_name_low
+                            or "footer" in s_name_low
+                            or "script" in s_name_low
+                            or "javascript" in s_name_low
+                            or "<script" in c_text_low
+                            or "/_api/" in c_text_low
+                            or "webapi" in c_text_low
+                            or "function" in c_text_low
+                        ):
+                            continue
+                    _add_source(rec_id, comp_type, rec_name, col, table, val)
+
+        # 3. Web Files (.js / .jsx / .ts attachments in annotations)
+        for schema in ["adx", "mspp"]:
+            if target_schema in ("adx", "mspp") and schema != target_schema:
+                continue
+            tbl_webfiles = f"{schema}_webfiles"
+            id_col = f"{schema}_webfileid"
+            name_col = f"{schema}_name"
+            site_col = f"_{schema}_websiteid_value"
+            url_col = f"{schema}_partialurl"
+            q = f"{tbl_webfiles}?$select={id_col},{name_col},{site_col},{url_col}"
+            if website_id:
+                q += f"&$filter={site_col} eq {website_id} or {site_col} eq null"
+            for wf in self._fetch_all_pages(q, max_pages=500):
+                wf_id = wf.get(id_col)
+                if not wf_id:
+                    continue
+                w_name = (wf.get(name_col) or "").lower()
+                w_url = (wf.get(url_col) or "").lower()
+                is_script_hint = any(
+                    x in w_name or x in w_url
+                    for x in (".js", ".jsx", ".ts", "script", "bundle", "main", "app")
+                )
+                notes = self._odata_get(
+                    f"annotations?$filter=_objectid_value eq {wf_id}"
+                    "&$select=annotationid,filename,documentbody,mimetype&$top=1"
+                )
+                if not notes or not notes.get("value"):
+                    continue
+                note_rec = notes["value"][0]
+                fn = (note_rec.get("filename") or "").lower()
+                mime = (note_rec.get("mimetype") or "").lower()
+                if not (is_script_hint or fn.endswith(".js") or "javascript" in mime or "typescript" in mime):
+                    continue
+                doc_body = note_rec.get("documentbody")
+                if not doc_body:
+                    continue
+                try:
+                    decoded_js = base64.b64decode(doc_body).decode("utf-8", errors="ignore")
+                except Exception:
+                    continue
+                _add_source(
+                    wf_id,
+                    "Web File (.js attachment)",
+                    wf.get(name_col) or note_rec.get("filename") or "Web File JS",
+                    "documentbody (annotation)",
+                    tbl_webfiles,
+                    decoded_js,
+                )
+
+        return raw_sources
+
     def scan_portal_code_for_webapi(
         self,
         website_id: Optional[str] = None,

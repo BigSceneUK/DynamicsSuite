@@ -204,22 +204,77 @@ def install_powerpages_skills(backend_id: str) -> tuple[bool, str]:
             return False, f"Failed installing skills: {exc}"
 
 
+def _safe_filename(text: str, max_len: int = 48) -> str:
+    """Sanitize a string into a safe ASCII filename segment."""
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", text or "unnamed").strip("_")
+    return (cleaned or "unnamed")[:max_len]
+
+
+def export_raw_portal_workspace(
+    raw_sources: list[dict[str, Any]],
+    workspace_dir: Path,
+) -> tuple[Path, int]:
+    """Write unfiltered raw portal components to disk so the AI CLI can inspect them directly."""
+    sources_dir = workspace_dir / "sources"
+    sources_dir.mkdir(parents=True, exist_ok=True)
+    manifest: list[dict[str, Any]] = []
+
+    for idx, src in enumerate(raw_sources, start=1):
+        comp_type = src.get("component_type") or "Component"
+        comp_name = src.get("component_name") or "Unnamed"
+        field_src = src.get("field_source") or "content"
+        src_table = src.get("source_table") or ""
+        content = src.get("content") or ""
+
+        fname = f"{idx:04d}_{_safe_filename(comp_type, 24)}_{_safe_filename(comp_name, 40)}.txt"
+        fpath = sources_dir / fname
+        header = (
+            f"=== PORTAL COMPONENT ===\n"
+            f"Component Type : {comp_type}\n"
+            f"Component Name : {comp_name}\n"
+            f"Source Table   : {src_table}\n"
+            f"Field Source   : {field_src}\n"
+            f"Source ID      : {src.get('source_id', '')}\n"
+            f"========================\n\n"
+        )
+        fpath.write_text(header + content, encoding="utf-8", errors="ignore")
+        manifest.append(
+            {
+                "file": f"sources/{fname}",
+                "component_type": comp_type,
+                "component_name": comp_name,
+                "source_table": src_table,
+                "field_source": field_src,
+                "chars": len(content),
+            }
+        )
+
+    (workspace_dir / "manifest.json").write_text(
+        json.dumps({"total_files": len(manifest), "files": manifest}, indent=2),
+        encoding="utf-8",
+    )
+    return sources_dir, len(manifest)
+
+
 def build_independent_ai_payload(
     reconciliation: list[dict[str, Any]],
-    code_occurrences: list[dict[str, Any]],
+    code_occurrences: Optional[list[dict[str, Any]]] = None,
     selected_tables: Optional[list[str]] = None,
     lookup_schema_map: Optional[dict[str, dict[str, tuple[str, str]]]] = None,
+    valid_attributes_map: Optional[dict[str, list[str]]] = None,
+    raw_sources_mode: bool = False,
     max_snippets_per_table: int = 30,
     max_snippet_chars: int = 3000,
 ) -> dict[str, Any]:
     """Build an independent raw-source payload WITHOUT plugin discovered/recommended fields.
 
-    This ensures the AI analyzes the raw portal code and site settings independently
-    rather than copying the plugin's regex results. Includes Dataverse lookup SchemaName
-    metadata so the AI knows exact-case lookup navigation names (e.g. `crimson_Document`).
+    When raw_sources_mode=True, portal_sources are NOT pre-filtered by Deep Scan Code's
+    regex heuristics — instead the AI inspects all raw portal files exported to disk.
     """
     table_filter = {t.lower() for t in selected_tables} if selected_tables else None
     lookup_schema_map = lookup_schema_map or {}
+    valid_attributes_map = valid_attributes_map or {}
+    code_occurrences = code_occurrences or []
 
     tables_payload: list[dict[str, Any]] = []
     for row in reconciliation:
@@ -229,42 +284,42 @@ def build_independent_ai_payload(
         if table_filter is not None and table_name not in table_filter:
             continue
 
-        table_occs = [
-            occ for occ in code_occurrences
-            if (occ.get("table_name") or "").lower() == table_name
-        ]
-        # Prioritize Form XML / Portal Lookup Control / Framework metadata first so they are never truncated
-        table_occs.sort(
-            key=lambda o: 0 if (
-                o.get("is_form_xml")
-                or "Form XML" in (o.get("component_type") or "")
-                or "Lookup Control" in (o.get("component_type") or "")
-                or "Entity List" in (o.get("component_type") or "")
-            ) else 1
-        )
-
         raw_sources: list[dict[str, Any]] = []
-        for occ in table_occs[:max_snippets_per_table]:
-            comp_type = occ.get("component_type", "")
-            is_form_meta = bool(
-                occ.get("is_form_xml")
-                or "Form XML" in comp_type
-                or "Lookup Control" in comp_type
-                or "Entity List" in comp_type
+        if not raw_sources_mode and code_occurrences:
+            table_occs = [
+                occ for occ in code_occurrences
+                if (occ.get("table_name") or "").lower() == table_name
+            ]
+            table_occs.sort(
+                key=lambda o: 0 if (
+                    o.get("is_form_xml")
+                    or "Form XML" in (o.get("component_type") or "")
+                    or "Lookup Control" in (o.get("component_type") or "")
+                    or "Entity List" in (o.get("component_type") or "")
+                ) else 1
             )
-            snippet = occ.get("context_snippet") or ""
-            if len(snippet) > max_snippet_chars:
-                snippet = snippet[:max_snippet_chars] + "\n... [truncated]"
-            raw_sources.append(
-                {
-                    "source_kind": "form_metadata" if is_form_meta else "code",
-                    "component_type": comp_type,
-                    "component_name": occ.get("component_name", ""),
-                    "line_number": occ.get("line_number", 1),
-                    "raw_endpoint": occ.get("raw_endpoint", ""),
-                    "context_snippet": snippet,
-                }
-            )
+
+            for occ in table_occs[:max_snippets_per_table]:
+                comp_type = occ.get("component_type", "")
+                is_form_meta = bool(
+                    occ.get("is_form_xml")
+                    or "Form XML" in comp_type
+                    or "Lookup Control" in comp_type
+                    or "Entity List" in comp_type
+                )
+                snippet = occ.get("context_snippet") or ""
+                if len(snippet) > max_snippet_chars:
+                    snippet = snippet[:max_snippet_chars] + "\n... [truncated]"
+                raw_sources.append(
+                    {
+                        "source_kind": "form_metadata" if is_form_meta else "code",
+                        "component_type": comp_type,
+                        "component_name": occ.get("component_name", ""),
+                        "line_number": occ.get("line_number", 1),
+                        "raw_endpoint": occ.get("raw_endpoint", ""),
+                        "context_snippet": snippet,
+                    }
+                )
 
         # Deduplicate lookup metadata for this table: (schema_name, logical_name)
         seen_lookups: set[tuple[str, str]] = set()
@@ -280,16 +335,17 @@ def build_independent_ai_payload(
                     }
                 )
 
-        tables_payload.append(
-            {
-                "table_name": table_name,
-                "site_setting_enabled": bool(row.get("enabled", True)),
-                "current_configured_fields": row.get("configured_fields_raw", ""),
-                "has_wildcard": bool(row.get("has_wildcard")),
-                "lookup_attributes": sorted(lookup_attrs, key=lambda x: x["logical_name"]),
-                "portal_sources": raw_sources,
-            }
-        )
+        entry: dict[str, Any] = {
+            "table_name": table_name,
+            "site_setting_enabled": bool(row.get("enabled", True)),
+            "current_configured_fields": row.get("configured_fields_raw", ""),
+            "has_wildcard": bool(row.get("has_wildcard")),
+            "lookup_attributes": sorted(lookup_attrs, key=lambda x: x["logical_name"]),
+            "valid_attributes": sorted(valid_attributes_map.get(table_name) or []),
+        }
+        if not raw_sources_mode:
+            entry["portal_sources"] = raw_sources
+        tables_payload.append(entry)
 
     return {
         "purpose": "Independent Power Pages Web API field usage verification",
@@ -298,29 +354,54 @@ def build_independent_ai_payload(
     }
 
 
-def build_independent_prompt(payload_path: str, table_names: list[str]) -> str:
+def build_independent_prompt(
+    payload_path: str,
+    table_names: list[str],
+    raw_sources_dir: Optional[str] = None,
+    raw_source_count: int = 0,
+) -> str:
     """Create the prompt instructing the AI to independently analyze raw portal sources using the skill."""
     tables_str = ", ".join(table_names) if table_names else "all tables"
+    if raw_sources_dir:
+        source_instructions = (
+            f"1. Read the audit context JSON at:\n`{payload_path}`\n"
+            f"2. Independently search and inspect the **{raw_source_count} raw, unfiltered Power Pages source files** "
+            f"exported in:\n`{raw_sources_dir}` (and `manifest.json` in its parent directory).\n"
+            "   Search across Web Templates, Web Pages, Basic Forms, Multistep Form Steps, Entity Lists, "
+            "Content Snippets, Site Setting scripts, and `.js` Web Files for references to the tables in scope "
+            "(including `/_api/<table_or_collection>`, `webapi.safeAjax`, FetchXML, Liquid `{% fetchxml %}`, "
+            "and Basic/Multistep Form configurations).\n"
+        )
+    else:
+        source_instructions = (
+            f"Read the JSON file at:\n`{payload_path}`\n\n"
+            "1. Inspect every `portal_sources` item (both `source_kind: \"code\"` and `source_kind: \"form_metadata\"` "
+            "such as Basic Form / Multistep Form XML, Portal Lookup Controls, and Entity Lists).\n"
+        )
+
     return (
         f"Use the `{SKILL_NAME}` skill (Power Pages Web API wildcard migration & least-privilege column analysis) "
-        "to perform an INDEPENDENT audit of the raw portal code snippets in the JSON file below.\n\n"
-        f"Read the JSON file at:\n`{payload_path}`\n\n"
+        "to perform an INDEPENDENT audit of the raw portal code and metadata.\n\n"
         f"Tables in scope: {tables_str}\n\n"
+        f"{source_instructions}"
         "Rules to apply:\n"
-        "1. Inspect every `portal_sources` item (both `source_kind: \"code\"` and `source_kind: \"form_metadata\"` "
-        "such as Basic Form / Multistep Form XML, Portal Lookup Controls, and Entity Lists).\n"
-        "2. **Portal Form Load & Lookup Control Rule (CRITICAL):** When `source_kind` is `\"form_metadata\"` "
-        "(e.g., `Basic Form (Form XML)`, `Multistep Form Step (Form XML)`, `Portal Lookup Control`), ALL fields listed "
-        "in that form layout or lookup control (including primary ID `<table>id`, `statecode`, `statuscode`, and any "
-        "lookup fields on the form) are required for the portal form and lookup controls to load without errors. "
-        "Do NOT skip `form_metadata` blocks even though their headers start with `//`.\n"
-        "3. Identify every Dataverse column logical name actually read, filtered, sorted, expanded, written, or rendered on forms.\n"
+        "2. **Portal Form Load & Lookup Control Rule (CRITICAL):** When inspecting Basic Form / Multistep Form metadata "
+        "or Portal Lookup Controls, include fields required for the portal form and lookup controls to load without errors "
+        "(including primary ID `<table>id`, `statecode`, `statuscode`, and lookup fields).\n"
+        "3. Identify every Dataverse column logical name actually read, filtered, sorted, expanded, written, or rendered.\n"
         "4. Apply Dataverse lookup dual-representation & exact-case SchemaName rules: "
         "Check `lookup_attributes` in the JSON payload. For any lookup used in reads, filters, forms, or `@odata.bind` writes, "
         "include BOTH `_<logical_name>_value` (for OData reads) AND the exact-case `schema_name` (e.g. `crimson_Document`, `OwnerId` — "
         "NEVER lowercase a lookup `schema_name`, as Power Pages Web API form/bind operations fail if lookup SchemaName casing is wrong).\n"
-        "5. Flag unprojected calls (missing `$select` or `$select=*`) and provide a `$select=...` rewrite.\n"
-        "6. For `source_kind: \"code\"`, ignore commented-out JS code and unrelated local JS variables.\n\n"
+        "5. **Schema Grounding & Self-Verification Rule (CRITICAL):** Before emitting the final JSON, "
+        "check every candidate column in `fields_used` against `valid_attributes` and `lookup_attributes` for that exact table. "
+        "**NEVER** invent, guess, or borrow column names from other tables or templates. "
+        "Distinguish client-side `/_api/` calls (and Basic/Multistep Form or Entity List configs) from server-side `{% fetchxml %}` "
+        "(which does not require Web API field whitelists). If a table has no client-side `/_api/` usage and no portal Form/List, "
+        "return `\"fields_used\": []` and explain why in `notes`.\n"
+        "6. Search for both singular `<table_name>` and plural OData entity set names (e.g. `<table_name>s` / `<table_name>es`).\n"
+        "7. Flag unprojected calls (missing `$select` or `$select=*`) and provide a `$select=...` rewrite.\n"
+        "8. Ignore commented-out JS code and unrelated local JS variables.\n\n"
         "IMPORTANT: End your response with a single fenced ```json block matching this exact schema so our UI can parse and compare it:\n"
         "```json\n"
         "{\n"
@@ -461,10 +542,12 @@ def compare_plugin_and_ai_results(
     reconciliation: list[dict[str, Any]],
     ai_structured: dict[str, Any],
     lookup_schema_map: Optional[dict[str, dict[str, tuple[str, str]]]] = None,
+    valid_attributes_map: Optional[dict[str, list[str]]] = None,
 ) -> dict[str, dict[str, Any]]:
     """Compare plugin reconciliation results against independent AI findings per table."""
     ai_tables = ai_structured.get("tables") or {}
     lookup_schema_map = lookup_schema_map or {}
+    valid_attributes_map = valid_attributes_map or {}
     comparison: dict[str, dict[str, Any]] = {}
 
     for row in reconciliation:
@@ -491,6 +574,23 @@ def compare_plugin_and_ai_results(
         ai_raw_list = [str(f).strip() for f in (ai_entry.get("fields_used") or []) if str(f).strip()]
         ai_map = _normalize_fields_preserving_case(ai_raw_list, tbl_lookup_map)
 
+        # Schema post-validation: filter out hallucinated/non-existent columns
+        rejected_invalid: list[str] = []
+        valid_attrs_for_tbl = valid_attributes_map.get(tbl) or []
+        if valid_attrs_for_tbl:
+            valid_lower = {a.lower() for a in valid_attrs_for_tbl}
+            for s_name, l_name in tbl_lookup_map.values():
+                valid_lower.add(s_name.lower())
+                valid_lower.add(l_name.lower())
+                valid_lower.add(f"_{l_name.lower()}_value")
+            filtered_ai_map: dict[str, str] = {}
+            for k, v in ai_map.items():
+                if k in valid_lower:
+                    filtered_ai_map[k] = v
+                else:
+                    rejected_invalid.append(v)
+            ai_map = filtered_ai_map
+
         plugin_keys = set(plugin_map.keys())
         ai_keys = set(ai_map.keys())
 
@@ -516,6 +616,7 @@ def compare_plugin_and_ai_results(
             "unprojected_calls": ai_entry.get("unprojected_calls") or [],
             "component_findings": ai_entry.get("component_findings") or [],
             "notes": ai_entry.get("notes") or "",
+            "rejected_invalid_fields": sorted(set(rejected_invalid)),
         }
 
     return comparison
@@ -524,9 +625,11 @@ def compare_plugin_and_ai_results(
 def run_ai_verification(
     backend_id: str,
     reconciliation: list[dict[str, Any]],
-    code_occurrences: list[dict[str, Any]],
+    code_occurrences: Optional[list[dict[str, Any]]] = None,
+    raw_sources: Optional[list[dict[str, Any]]] = None,
     selected_tables: Optional[list[str]] = None,
     lookup_schema_map: Optional[dict[str, dict[str, tuple[str, str]]]] = None,
+    valid_attributes_map: Optional[dict[str, list[str]]] = None,
     model: str = "",
     effort: str = "medium",
     custom_path: Optional[str] = None,
@@ -546,11 +649,14 @@ def run_ai_verification(
             "report": "",
         }
 
+    use_raw_workspace = raw_sources is not None
     payload = build_independent_ai_payload(
         reconciliation=reconciliation,
         code_occurrences=code_occurrences,
         selected_tables=selected_tables,
         lookup_schema_map=lookup_schema_map,
+        valid_attributes_map=valid_attributes_map,
+        raw_sources_mode=use_raw_workspace,
     )
     if not payload["tables"]:
         return {
@@ -560,18 +666,23 @@ def run_ai_verification(
         }
 
     table_names = [t["table_name"] for t in payload["tables"]]
-    tmp_file = tempfile.NamedTemporaryFile(
-        mode="w",
-        suffix=".json",
-        prefix="pwa_ai_verify_",
-        delete=False,
-        encoding="utf-8",
-    )
+    tmp_dir = Path(tempfile.mkdtemp(prefix="pwa_ai_verify_"))
+    payload_file = tmp_dir / "audit_context.json"
     try:
-        json.dump(payload, tmp_file, indent=2)
-        tmp_file.close()
+        raw_dir_str: Optional[str] = None
+        raw_count = 0
+        if use_raw_workspace and raw_sources:
+            sources_dir, raw_count = export_raw_portal_workspace(raw_sources, tmp_dir)
+            raw_dir_str = str(sources_dir)
 
-        prompt = build_independent_prompt(tmp_file.name, table_names)
+        payload_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+        prompt = build_independent_prompt(
+            str(payload_file),
+            table_names,
+            raw_sources_dir=raw_dir_str,
+            raw_source_count=raw_count,
+        )
         cmd = [exe]
         if backend_id in ("antigravity", "agy"):
             cmd.append("--dangerously-skip-permissions")
@@ -632,7 +743,12 @@ def run_ai_verification(
 
         structured = extract_structured_json(report_text)
         comparison = (
-            compare_plugin_and_ai_results(reconciliation, structured, lookup_schema_map=lookup_schema_map)
+            compare_plugin_and_ai_results(
+                reconciliation,
+                structured,
+                lookup_schema_map=lookup_schema_map,
+                valid_attributes_map=valid_attributes_map,
+            )
             if structured
             else {}
         )
@@ -656,7 +772,4 @@ def run_ai_verification(
     except Exception as exc:
         return {"ok": False, "error": str(exc), "report": ""}
     finally:
-        try:
-            os.unlink(tmp_file.name)
-        except OSError:
-            pass
+        shutil.rmtree(tmp_dir, ignore_errors=True)

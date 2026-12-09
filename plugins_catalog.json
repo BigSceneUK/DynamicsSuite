@@ -1,6 +1,6 @@
 {
   "catalog_version": "1.0.0",
-  "updated_at": "2026-12-09T16:37:53Z",
+  "updated_at": "2026-12-09T17:12:06Z",
   "plugins": [
     {
       "id": "portal_webapi_auditor",
@@ -12,7 +12,7 @@
       "description": "Audit Power Pages Web API site settings for deprecated '*' wildcards, scan portal JS/HTML for table & field usage, drill down into calling components, and 1-click update field whitelists.",
       "icon": "🛡️",
       "download_url": "https://bigscene.uk/DynamicsSuite/releases/portal_webapi_auditor.zip",
-      "sha256": "0cb1645d499b83b658d7897fc1c5b43c021073c643678817d0083c564369eaba",
+      "sha256": "3e99f68f7b612a07c3da24ce352df3364e823d6c40c4993d5800ccb5f81285e5",
       "tags": [
         "Security",
         "Power Pages",
